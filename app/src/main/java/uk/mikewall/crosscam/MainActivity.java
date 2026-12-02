@@ -59,7 +59,7 @@ public class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         prefs = getSharedPreferences("crosscam", MODE_PRIVATE);
         buildUi();
-        log("Ready. Connect your phone to the camera's Wi-Fi (ActionCam), then tap Connect.");
+        log("Ready. Join the camera's Wi-Fi, then tap CT7000 (ActionCam) or Smart cam (Linklemo camera).");
     }
 
     // ---------------- UI ----------------
@@ -103,24 +103,29 @@ public class MainActivity extends Activity {
 
         LinearLayout row2 = new LinearLayout(this);
         row2.setOrientation(LinearLayout.HORIZONTAL);
-        row2.addView(button("Connect", v -> connectJieli()));
-        row2.addView(button("Play URL", v -> connect()));
+        row2.addView(button("CT7000", v -> connectJieli()));
+        row2.addView(button("Smart cam", v -> connectA9()));
         row2.addView(button("Stop", v -> stopAll()));
         overlay.addView(row2);
 
         LinearLayout row3 = new LinearLayout(this);
         row3.setOrientation(LinearLayout.HORIZONTAL);
+        row3.addView(button("Play URL", v -> connect()));
         row3.addView(button("Find stream", v -> findStream()));
         row3.addView(button("Scan ports", v -> scan()));
-        row3.addView(button("Copy log", v -> copyLog()));
-        row3.addView(button("Clear", v -> logView.setText("")));
+        overlay.addView(row3);
+
+        LinearLayout row4 = new LinearLayout(this);
+        row4.setOrientation(LinearLayout.HORIZONTAL);
+        row4.addView(button("Copy log", v -> copyLog()));
+        row4.addView(button("Clear", v -> logView.setText("")));
         sizeButton = button(sizeLabel(), v -> {
             int q = (prefs.getInt("quality", 1) + 1) % QUALITY_NAMES.length;
             prefs.edit().putInt("quality", q).apply();
             sizeButton.setText(sizeLabel());
         });
-        row3.addView(sizeButton);
-        overlay.addView(row3);
+        row4.addView(sizeButton);
+        overlay.addView(row4);
 
         logView = new TextView(this);
         logView.setTextColor(0xFF9EFF9E);
@@ -267,6 +272,104 @@ public class MainActivity extends Activity {
         }, "jieli-connect").start();
     }
 
+    /**
+     * Linklemo / XCThings "smart cameras" (A9-style cube cams): pprpc on port 20190.
+     * Works on the camera's own hotspot or on the same home Wi-Fi as the camera.
+     */
+    private void connectA9() {
+        stopAll();
+        autoHidden = false;
+        final int gen = connectGen;
+        new Thread(() -> {
+            wifi = findWifi();
+            if (wifi == null) {
+                log("No Wi-Fi network found. Join the camera's Wi-Fi first.");
+                return;
+            }
+            getSystemService(ConnectivityManager.class).bindProcessToNetwork(wifi);
+            log("Smart cam: looking for the camera on this Wi-Fi...");
+
+            ArrayList<String> targets = new ArrayList<>();
+            String gw = gatewayIp();
+            if (gw != null) targets.add(gw);
+            String bc = broadcastIp();
+            if (bc != null) targets.add(bc);
+            targets.add(A9Session.AP_IP);
+            String savedIp = prefs.getString("a9_ip", null);
+            if (savedIp != null) targets.add(savedIp);
+
+            java.util.List<A9Session.Device> devs = A9Session.discover(wifi, targets, 1500, this::log);
+            String savedDid = prefs.getString("a9_did", null);
+            String savedSecret = prefs.getString("a9_secret", null);
+            A9Session.Device dev = null;
+            if (!devs.isEmpty()) {
+                dev = devs.get(0);
+                for (A9Session.Device d : devs) if (d.did.equals(savedDid)) dev = d;
+                if (devs.size() > 1) log(devs.size() + " cameras answered; using " + dev.did);
+                if ((dev.secret == null || dev.secret.isEmpty()) && dev.did.equals(savedDid)) dev.secret = savedSecret;
+                if (dev.secret == null || dev.secret.isEmpty()) {
+                    log("The camera answered but didn't give its login key, so I can't log in.");
+                    log("Tap 'Copy log' and paste it to Claude.");
+                    return;
+                }
+                prefs.edit().putString("a9_did", dev.did).putString("a9_ip", dev.ip)
+                        .putString("a9_secret", dev.secret).putInt("a9_port", dev.port).apply();
+            } else if (savedDid != null && savedSecret != null && savedIp != null) {
+                log("No answer to the search. Trying the last smart cam used (" + savedIp + ")...");
+                dev = new A9Session.Device();
+                dev.did = savedDid;
+                dev.secret = savedSecret;
+                dev.ip = savedIp;
+                dev.port = prefs.getInt("a9_port", A9Session.PORT);
+            } else {
+                log("No smart cam found. Check the phone is on the camera's own Wi-Fi (or the same Wi-Fi as the camera),"
+                        + " and close the Linklemo app first: the camera only allows one viewer at a time.");
+                log("If it still won't find it, tap 'Scan ports', then 'Copy log' and paste it to Claude.");
+                return;
+            }
+            if (gen != connectGen) return; // Stop was pressed while searching
+            A9Session s = new A9Session(wifi, dev, new A9Session.Listener() {
+                @Override public void log(String msg) { MainActivity.this.log(msg); }
+                @Override public void onJpeg(byte[] jpeg, int len) { showJpeg(jpeg, len); }
+            });
+            a9 = s;
+            s.start();
+        }, "a9-connect").start();
+    }
+
+    /** The Wi-Fi network's gateway, which on a camera hotspot is the camera itself. */
+    private String gatewayIp() {
+        try {
+            android.net.LinkProperties lp = getSystemService(ConnectivityManager.class).getLinkProperties(wifi);
+            if (lp == null) return null;
+            for (android.net.RouteInfo r : lp.getRoutes()) {
+                java.net.InetAddress g = r.getGateway();
+                if (g instanceof java.net.Inet4Address && !g.isAnyLocalAddress()) return g.getHostAddress();
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    /** Broadcast address of the Wi-Fi subnet, e.g. 192.168.9.255. */
+    private String broadcastIp() {
+        try {
+            android.net.LinkProperties lp = getSystemService(ConnectivityManager.class).getLinkProperties(wifi);
+            if (lp == null) return null;
+            for (android.net.LinkAddress la : lp.getLinkAddresses()) {
+                if (!(la.getAddress() instanceof java.net.Inet4Address)) continue;
+                byte[] a = la.getAddress().getAddress();
+                int ip = ((a[0] & 0xFF) << 24) | ((a[1] & 0xFF) << 16) | ((a[2] & 0xFF) << 8) | (a[3] & 0xFF);
+                int prefix = la.getPrefixLength();
+                int mask = prefix == 0 ? 0 : -1 << (32 - prefix);
+                int b = ip | ~mask;
+                return ((b >>> 24) & 0xFF) + "." + ((b >>> 16) & 0xFF) + "." + ((b >>> 8) & 0xFF) + "." + (b & 0xFF);
+            }
+        } catch (Exception ignored) { }
+        return null;
+    }
+
+    private volatile A9Session a9;
+    private volatile int connectGen;
     private volatile boolean vlcShowing;
     private volatile boolean autoHidden;
     private Recorder recorder;
@@ -319,8 +422,8 @@ public class MainActivity extends Activity {
     private void toggleRecording() {
         if (recorder == null) recorder = new Recorder(this, this::log);
         if (!recorder.isActive()) {
-            if (jieli == null) {
-                android.widget.Toast.makeText(this, "Tap Connect first", android.widget.Toast.LENGTH_SHORT).show();
+            if (jieli == null && a9 == null) {
+                android.widget.Toast.makeText(this, "Connect to a camera first", android.widget.Toast.LENGTH_SHORT).show();
                 return;
             }
             recorder.bitrate = QUALITY_BITRATES[prefs.getInt("quality", 1)];
@@ -456,7 +559,10 @@ public class MainActivity extends Activity {
                 return;
             }
             getSystemService(ConnectivityManager.class).bindProcessToNetwork(wifi);
-            new CameraScanner(wifi, CAMERA_IP, this::log).run();
+            String gw = gatewayIp();
+            String target = gw != null ? gw : CAMERA_IP;
+            log("Scanning " + target + (gw != null ? " (this Wi-Fi's gateway)" : ""));
+            new CameraScanner(wifi, target, this::log).run();
         }, "scan").start();
     }
 
@@ -549,7 +655,11 @@ public class MainActivity extends Activity {
 
     private void stopAll() {
         stopRecording();
+        connectGen++;
         if (jieli != null) { jieli.close(); jieli = null; }
+        final A9Session a = a9;
+        a9 = null;
+        if (a != null) a.close();
         if (frameView != null) runOnUiThread(() -> frameView.setImageDrawable(null));
         if (player != null) {
             try { player.stop(); player.detachViews(); player.release(); } catch (Exception ignored) { }

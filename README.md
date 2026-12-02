@@ -1,7 +1,13 @@
 # CrossCam
 
-A simple live viewer for the Crosstour CT7000 (iCatch-based) action camera, for Android phones that
-can no longer install iSmart DV.
+A simple live viewer and recorder for:
+- the Crosstour CT7000 action camera (**CT7000** button), for Android phones that can no longer
+  install iSmart DV, and
+- cheap Linklemo / XCThings "smart cameras" (A9-style cube cams, **Smart cam** button). These use
+  the pprpc protocol on port 20190: UDP discovery, LanAuth, then MJPEG video. Protocol as documented
+  by the open-source projects zkiiito/A9 and Yeti47/cheap-shot; no Linklemo account or cloud needed.
+  Join the camera's own Wi-Fi (or have the phone on the same Wi-Fi as the camera) and close the
+  Linklemo app first, because the camera only allows one viewer at a time.
 
 What it does:
 1. Logs in to the camera over PTP/IP (port 15740), the same as iSmart DV does.
